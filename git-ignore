@@ -1,0 +1,246 @@
+#!/usr/bin/env bash
+
+# git-ignore: A git extension for managing .gitignore files
+# Usage: git ignore [add|remove|list|check] [pattern...]
+
+set -euo pipefail
+
+# Colours for output
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m' # No Colour
+
+# Configuration
+GITIGNORE_FILE=".gitignore"
+GLOBAL_GITIGNORE="${HOME}/.gitignore_global"
+
+# Helper functions
+print_error() {
+    echo -e "${RED}Error: $1${NC}" >&2
+}
+
+print_success() {
+    echo -e "${GREEN}✓ $1${NC}"
+}
+
+print_info() {
+    echo -e "${BLUE}ℹ $1${NC}"
+}
+
+print_warning() {
+    echo -e "${YELLOW}⚠ $1${NC}"
+}
+
+# Check if we're in a git repository
+check_git_repo() {
+    if ! git rev-parse --git-dir >/dev/null 2>&1; then
+        print_error "Not in a git repository"
+        exit 1
+    fi
+}
+
+# Get the repository root
+get_repo_root() {
+    git rev-parse --show-toplevel
+}
+
+# Ensure .gitignore exists
+ensure_gitignore() {
+    local repo_root=$(get_repo_root)
+    local gitignore_path="${repo_root}/${GITIGNORE_FILE}"
+    
+    if [[ ! -f "$gitignore_path" ]]; then
+        touch "$gitignore_path"
+        print_info "Created ${GITIGNORE_FILE}"
+    fi
+    
+    echo "$gitignore_path"
+}
+
+# Add patterns to .gitignore
+add_to_gitignore() {
+    local gitignore_path=$(ensure_gitignore)
+    local added_count=0
+    local skipped_count=0
+    
+    for pattern in "$@"; do
+        # Normalise the pattern (remove leading ./ if present)
+        pattern="${pattern#./}"
+        
+        # Check if pattern already exists
+        if grep -Fxq "$pattern" "$gitignore_path" 2>/dev/null; then
+            print_warning "Pattern already exists: $pattern"
+            ((skipped_count++))
+        else
+            echo "$pattern" >> "$gitignore_path"
+            print_success "Added: $pattern"
+            ((added_count++))
+            
+            # Check if file is already tracked
+            if git ls-files --error-unmatch "$pattern" >/dev/null 2>&1; then
+                print_warning "File '$pattern' is already tracked by git. You may want to run:"
+                echo "  git rm --cached $pattern"
+            fi
+        fi
+    done
+    
+    if [[ $added_count -gt 0 ]]; then
+        print_info "Added $added_count pattern(s) to ${GITIGNORE_FILE}"
+    fi
+    
+    if [[ $skipped_count -gt 0 ]]; then
+        print_info "Skipped $skipped_count existing pattern(s)"
+    fi
+}
+
+# Remove patterns from .gitignore
+remove_from_gitignore() {
+    local gitignore_path=$(ensure_gitignore)
+    local removed_count=0
+    local not_found_count=0
+    
+    for pattern in "$@"; do
+        # Normalise the pattern
+        pattern="${pattern#./}"
+        
+        if grep -Fxq "$pattern" "$gitignore_path" 2>/dev/null; then
+            # Use a temporary file for safe in-place editing
+            local temp_file=$(mktemp)
+            grep -Fxv "$pattern" "$gitignore_path" > "$temp_file" || true
+            mv "$temp_file" "$gitignore_path"
+            print_success "Removed: $pattern"
+            ((removed_count++))
+        else
+            print_warning "Pattern not found: $pattern"
+            ((not_found_count++))
+        fi
+    done
+    
+    if [[ $removed_count -gt 0 ]]; then
+        print_info "Removed $removed_count pattern(s) from ${GITIGNORE_FILE}"
+    fi
+    
+    if [[ $not_found_count -gt 0 ]]; then
+        print_info "$not_found_count pattern(s) not found"
+    fi
+}
+
+# List patterns in .gitignore
+list_gitignore() {
+    local gitignore_path="$(get_repo_root)/${GITIGNORE_FILE}"
+    
+    if [[ ! -f "$gitignore_path" ]]; then
+        print_warning "No ${GITIGNORE_FILE} file found"
+        return
+    fi
+    
+    if [[ ! -s "$gitignore_path" ]]; then
+        print_info "${GITIGNORE_FILE} is empty"
+        return
+    fi
+    
+    print_info "Patterns in ${GITIGNORE_FILE}:"
+    echo
+    cat "$gitignore_path" | while IFS= read -r line; do
+        if [[ -n "$line" ]] && [[ ! "$line" =~ ^# ]]; then
+            echo "  $line"
+        elif [[ "$line" =~ ^# ]]; then
+            echo -e "${BLUE}  $line${NC}"
+        fi
+    done
+}
+
+# Check if files match gitignore patterns
+check_ignored() {
+    if [[ $# -eq 0 ]]; then
+        print_error "Please specify files to check"
+        exit 1
+    fi
+    
+    for file in "$@"; do
+        if git check-ignore "$file" >/dev/null 2>&1; then
+            echo -e "${RED}✗${NC} $file (ignored)"
+        else
+            echo -e "${GREEN}✓${NC} $file (not ignored)"
+        fi
+    done
+}
+
+# Show usage information
+show_usage() {
+    cat << EOF
+git-ignore: Manage .gitignore patterns
+
+Usage:
+    git ignore [command] [pattern...]
+    git ignore <pattern>              Add pattern to .gitignore (default action)
+
+Commands:
+    add <pattern>...      Add pattern(s) to .gitignore
+    remove <pattern>...   Remove pattern(s) from .gitignore
+    rm <pattern>...       Alias for remove
+    list                  List all patterns in .gitignore
+    ls                    Alias for list
+    check <file>...       Check if file(s) are ignored
+    help                  Show this help message
+
+Examples:
+    git ignore "*.log"                    # Add *.log to .gitignore
+    git ignore add build/ node_modules/   # Add multiple patterns
+    git ignore remove "*.tmp"             # Remove pattern
+    git ignore list                       # Show all patterns
+    git ignore check file.txt            # Check if file is ignored
+
+Notes:
+    - Patterns are automatically normalised (leading ./ is removed)
+    - The command warns if you're ignoring already-tracked files
+    - Use quotes for patterns with wildcards (e.g., "*.log")
+EOF
+}
+
+# Main command logic
+main() {
+    check_git_repo
+    
+    if [[ $# -eq 0 ]]; then
+        show_usage
+        exit 0
+    fi
+    
+    local command="$1"
+    shift
+    
+    case "$command" in
+        add)
+            if [[ $# -eq 0 ]]; then
+                print_error "Please specify pattern(s) to add"
+                exit 1
+            fi
+            add_to_gitignore "$@"
+            ;;
+        remove|rm)
+            if [[ $# -eq 0 ]]; then
+                print_error "Please specify pattern(s) to remove"
+                exit 1
+            fi
+            remove_from_gitignore "$@"
+            ;;
+        list|ls)
+            list_gitignore
+            ;;
+        check)
+            check_ignored "$@"
+            ;;
+        help|--help|-h)
+            show_usage
+            ;;
+        *)
+            # Default action: add the pattern
+            add_to_gitignore "$command" "$@"
+            ;;
+    esac
+}
+
+main "$@"

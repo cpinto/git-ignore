@@ -308,8 +308,9 @@ Contributions are welcome. When submitting changes:
 
 ## Licence
 
-[Specify your licence here]
+MIT
 
 ## Author
 
-[Your name or organisation]
+Celso Pinto <celso@celsopinto.com>
+
